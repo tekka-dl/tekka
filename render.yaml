@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: tekka
+    runtime: docker
+    plan: free
+    region: frankfurt
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: MAX_CONCURRENT
+        value: "2"
+      - key: JOB_TTL
+        value: "120"

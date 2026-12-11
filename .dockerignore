@@ -1,0 +1,6 @@
+downloads/
+node_modules/
+__pycache__/
+*.pyc
+.git/
+cookies.txt
