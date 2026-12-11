@@ -115,6 +115,50 @@ def has_audio(path: str) -> bool:
         return True
 
 
+def probe_video(path: str):
+    """(video codec, duration in seconds) for the file we just produced."""
+    if not shutil.which("ffprobe"):
+        return "", 0.0
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+             "stream=codec_name:format=duration", "-of", "json", path],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30).stdout
+        data = json.loads(out.decode() or "{}")
+        streams = data.get("streams") or []
+        codec = streams[0].get("codec_name", "") if streams else ""
+        dur = float((data.get("format") or {}).get("duration") or 0)
+        return codec, dur
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return "", 0.0
+
+
+def make_iphone_friendly(job_id: str, path: str) -> str:
+    """Re-encode to H.264 when a site only offers a codec Photos may refuse.
+
+    Kept short on purpose: a long clip would take too long on a small host, so
+    past three minutes we serve the original instead.
+    """
+    codec, duration = probe_video(path)
+    if not codec or codec in ("h264", "hevc") or not duration or duration > 180:
+        return path
+    if not shutil.which("ffmpeg"):
+        return path
+    fixed = os.path.join(DL, job_id + "-ios.mp4")
+    try:
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", path,
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                        "-c:a", "aac", "-movflags", "+faststart", fixed],
+                       check=True, timeout=300)
+        if os.path.exists(fixed) and os.path.getsize(fixed) > 1000:
+            os.remove(path)
+            print("[job %s] re-encoded %s to h264 for Photos" % (job_id, codec))
+            return fixed
+    except (subprocess.SubprocessError, OSError) as exc:
+        print("[job %s] re-encode skipped: %s" % (job_id, exc))
+    return path
+
+
 def clean_name(title: str, ext: str) -> str:
     name = re.sub(r"[\\/:*?\"<>|\r\n\t]+", " ", title or "video").strip()
     name = re.sub(r"\s+", " ", name)[:90].strip() or "video"
@@ -170,12 +214,18 @@ def ydl_opts(extra=None):
 
 
 def format_selector(quality: str) -> str:
+    """Pick the best quality an iPhone can actually play.
+
+    H.264 wins ties because Photos refuses some codecs, so we ask for it first
+    and fall back to whatever the site has.
+    """
     if quality == "audio":
         return "bestaudio/best"
     if quality == "best":
-        return "bv*+ba/b"
+        return "bv*[vcodec^=avc1]+ba/b[vcodec^=avc1]/bv*+ba/b"
     h = int(quality)
-    return "bv*[height<=%d]+ba/b[height<=%d]/bv*+ba/b" % (h, h)
+    return ("bv*[height<=%d][vcodec^=avc1]+ba/b[height<=%d][vcodec^=avc1]"
+            "/bv*[height<=%d]+ba/b[height<=%d]/bv*+ba/b" % (h, h, h, h))
 
 
 def friendly_error(exc) -> str:
@@ -428,6 +478,9 @@ def run_job(job_id: str):
                 raise RuntimeError("download finished but no file was produced")
 
             ext = os.path.splitext(path)[1].lstrip(".").lower() or "mp4"
+            if quality != "audio":
+                path = make_iphone_friendly(job_id, path)
+                ext = os.path.splitext(path)[1].lstrip(".").lower() or "mp4"
             title = info.get("title") or "video"
             size = os.path.getsize(path)
             silent = (quality != "audio") and not has_audio(path)
