@@ -116,21 +116,22 @@ def has_audio(path: str) -> bool:
 
 
 def probe_video(path: str):
-    """(video codec, duration in seconds) for the file we just produced."""
+    """(video codec, duration, height) for the file we just produced."""
     if not shutil.which("ffprobe"):
-        return "", 0.0
+        return "", 0.0, 0
     try:
         out = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-             "stream=codec_name:format=duration", "-of", "json", path],
+             "stream=codec_name,height:format=duration", "-of", "json", path],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30).stdout
         data = json.loads(out.decode() or "{}")
         streams = data.get("streams") or []
         codec = streams[0].get("codec_name", "") if streams else ""
+        height = int(streams[0].get("height") or 0) if streams else 0
         dur = float((data.get("format") or {}).get("duration") or 0)
-        return codec, dur
+        return codec, dur, height
     except (subprocess.SubprocessError, OSError, ValueError):
-        return "", 0.0
+        return "", 0.0, 0
 
 
 def make_iphone_friendly(job_id: str, path: str) -> str:
@@ -139,9 +140,11 @@ def make_iphone_friendly(job_id: str, path: str) -> str:
     Kept short on purpose: a long clip would take too long on a small host, so
     past three minutes we serve the original instead.
     """
-    codec, duration = probe_video(path)
+    codec, duration, height = probe_video(path)
     if not codec or codec in ("h264", "hevc") or not duration or duration > 180:
         return path
+    if height and height > 1440:
+        return path  # too heavy to re-encode on a small host
     if not shutil.which("ffmpeg"):
         return path
     fixed = os.path.join(DL, job_id + "-ios.mp4")
