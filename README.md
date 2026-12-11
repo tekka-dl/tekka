@@ -34,6 +34,25 @@ python3 selftest.py
 وإكس وثريدس، تنزيل كامل من إنستجرام وثريدس، صوت MP3 من فيسبوك، دعم Range،
 ورسايل الأخطاء. بيطبع PASS/FAIL لكل خطوة.
 
+## API للاختصارات (iOS Shortcuts)
+
+نقطة واحدة تكفي: تاخد لينك، ترجّع الفيديو نفسه. من غير مفتاح ولا تسجيل.
+
+```
+POST /api/quick
+Content-Type: application/json
+
+{"url": "https://www.tiktok.com/@user/video/123"}
+```
+
+- بيرجع ملف الفيديو (MP4) في نفس الطلب، جاهز لـ «حفظ في ألبوم الصور».
+- `{"url": "...", "mode": "json"}` بيرجع `{"ok":true,"url":".../api/file/<id>","title":...,"size":...,"no_audio":false}` بدل الملف.
+- `quality` اختياري (`best` افتراضيًا، أو `2160/1440/1080/720/480/audio`)، و`timeout` ثواني الانتظار (افتراضي 120، أقصى 300).
+- لو التنزيل لسه شغال بعد الـ timeout بيرجع `202` مع `job_id` و`poll`.
+- نفس الحاجة شغالة بـ `GET /api/quick?url=...&mode=json`.
+
+صفحة الشرح على الموقع نفسه: `/shortcuts`.
+
 ## النشر
 
 دوكر:
