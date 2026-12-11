@@ -567,6 +567,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.serve_static(route[len("/static/"):])
         if route == "/health":
             return self.send_json(200, {"ok": True})
+        if route == "/shortcuts":
+            return self.serve_static("shortcuts.html")
+        if route == "/api/quick":
+            q = lambda k, d="": (query.get(k) or [d])[0]
+            return self.quick_download(q("url"), q("quality", "best"),
+                                       q("mode") == "json", q("timeout"))
         if route == "/api/thumb":
             return self.serve_thumb((query.get("u") or [""])[0])
         if route.startswith("/api/job/"):
@@ -599,6 +605,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(422, {"ok": False, "error": friendly_error(exc),
                                             "detail": str(exc)[:300]})
 
+        if route == "/api/quick":
+            data = self.read_json()
+            return self.quick_download(data.get("url"), str(data.get("quality") or "best"),
+                                       bool(data.get("mode") == "json"), data.get("timeout"))
+
         if route == "/api/download":
             data = self.read_json()
             url = find_url(data.get("url") or "")
@@ -625,6 +636,72 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": True, "job_id": jid})
 
         return self.send_json(404, {"ok": False, "error": "مش موجود."})
+
+    # -- one-shot endpoint for iOS Shortcuts ------------------------------- #
+
+    def base_url(self):
+        host = self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "localhost"
+        proto = self.headers.get("X-Forwarded-Proto") or "https"
+        return "%s://%s" % (proto, host)
+
+    def quick_download(self, url, quality="best", want_json=False, wait=""):
+        """Download now and answer with the file itself.
+
+        Built for iOS Shortcuts: one request in, one video out. With mode=json
+        it answers {ok, url, title, size} instead, for anyone who wants the link.
+        """
+        if not self.rate_ok(limit=30, window=60):
+            return self.send_json(429, {"ok": False, "error": "بتبعت طلبات كتير. استنى دقيقة."})
+
+        url = find_url(url or "")
+        if not url:
+            return self.send_json(400, {"ok": False, "error": "ابعت لينك الفيديو في خانة url."})
+        if quality not in QUALITY_CHOICES:
+            quality = "best"
+        try:
+            wait_s = max(10, min(int(wait or 120), 300))
+        except (TypeError, ValueError):
+            wait_s = 120
+
+        ip = self.client_ip()
+        with jobs_lock:
+            running = sum(1 for j in jobs.values()
+                          if j.get("ip") == ip and j["status"] in ("queued", "downloading", "processing"))
+        if running >= MAX_CONCURRENT:
+            return self.send_json(429, {"ok": False, "error": "فيه تنزيلات شغالة عندك. جرب بعد شوية."})
+
+        jid = uuid.uuid4().hex[:16]
+        with jobs_lock:
+            jobs[jid] = {"id": jid, "url": url, "quality": quality, "ip": ip,
+                         "status": "queued", "progress": 0.0, "created": time.time()}
+
+        worker = threading.Thread(target=run_job, args=(jid,), daemon=True)
+        worker.start()
+        worker.join(timeout=wait_s)
+
+        with jobs_lock:
+            job = dict(jobs.get(jid) or {})
+
+        if worker.is_alive():
+            return self.send_json(202, {
+                "ok": False, "status": "working", "job_id": jid,
+                "poll": self.base_url() + "/api/job/" + jid,
+                "error": "الفيديو كبير والتنزيل لسه شغال. جرب تاني بعد شوية.",
+            })
+
+        if job.get("status") != "done":
+            return self.send_json(422, {"ok": False, "error": job.get("error") or "مش عارف أنزّل الفيديو ده."})
+
+        if want_json:
+            return self.send_json(200, {
+                "ok": True,
+                "title": job.get("title"),
+                "filename": job.get("filename"),
+                "size": job.get("size"),
+                "no_audio": job.get("no_audio", False),
+                "url": self.base_url() + "/api/file/" + jid,
+            })
+        return self.serve_download(jid)
 
     # -- file serving ------------------------------------------------------ #
 
